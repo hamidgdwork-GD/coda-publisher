@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.1.1] - 2027-01-01
+- Works with SDK tables whose version column is called Updated Version, Current Version or Latest Version.
+- When the column is not clear, the message lists the table's columns and says what to rename.
+
 ## [1.1.0] - 2027-01-01
 - The Sdks table also shows Project Version, Bundle Code and Last Updated.
 

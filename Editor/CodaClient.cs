@@ -73,6 +73,9 @@ namespace CodaPublisher
         public const string DefaultBaseUrl = "https://docs.superhuman.com/apis/v1";
 
         public const string AdaptersTitle = "AppLovin Adapters";
+
+        /// <summary>Some games call the Version column differently. The first name that exists is used.</summary>
+        private static readonly string[] VersionColumns = { "Version", "Updated Version", "Current Version", "Latest Version" };
         private static readonly string[] AdapterColumns = { "Android", "iOS", "Latest Android", "Latest iOS" };
 
         private static readonly HttpClient Http = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
@@ -124,15 +127,25 @@ namespace CodaPublisher
             return result.OrderBy(p => p.Path, StringComparer.OrdinalIgnoreCase).ToList();
         }
 
-        public async Task<CodaTable> GetSdkTable(string pageId) =>
-            await FindTable(pageId, "Name", "Version")
-            ?? throw new CodaException("This game's Sdks page has no table with Name and Version columns.");
+        public async Task<CodaTable> GetSdkTable(string pageId)
+        {
+            var seen = new List<string>();
+            CodaTable table = await FindTable(pageId, "Name", new Dictionary<string, string[]> { { "Version", VersionColumns } }, seen);
+            if (table != null) return table;
+            throw new CodaException(seen.Count == 0
+                ? "This game's Sdks page has no SDK table. On Coda, add a table with the columns Name and Version, then click Refresh."
+                : "The tool cannot tell which column of this game's SDK table to update. Its columns are: " + string.Join("; ", seen)
+                    + ".\nOn Coda, rename the column for the current version to \"Version\", then click Refresh.");
+        }
 
         /// <summary>The adapters table, or null when the page does not have one yet.</summary>
-        public Task<CodaTable> GetAdapterTable(string pageId) => FindTable(pageId, "Network", AdapterColumns);
+        public Task<CodaTable> GetAdapterTable(string pageId) =>
+            FindTable(pageId, "Network", AdapterColumns.ToDictionary(c => c, c => new[] { c }));
 
         /// <summary>The one table on the page that has these columns, or null.</summary>
-        private async Task<CodaTable> FindTable(string pageId, string nameColumn, params string[] valueColumns)
+        /// <param name="valueColumns">Value name to the column names accepted for it, best first.</param>
+        /// <param name="seen">Gets the columns of each table that has the name column but not the value columns.</param>
+        private async Task<CodaTable> FindTable(string pageId, string nameColumn, Dictionary<string, string[]> valueColumns, List<string> seen = null)
         {
             await CheckPage(pageId);
             var candidates = new List<CodaTable>();
@@ -143,13 +156,18 @@ namespace CodaPublisher
                 string id = Json.Str(table, "id");
                 List<object> columns = await GetAll(TableUrl(id) + "/columns?limit=100");
                 string name = ColumnId(columns, nameColumn);
-                Dictionary<string, string> values = valueColumns.ToDictionary(c => c, c => ColumnId(columns, c));
-                if (name == null || values.Values.Contains(null)) continue;
+                if (name == null) continue;
+                Dictionary<string, string> values = valueColumns.ToDictionary(v => v.Key, v => v.Value.Select(c => ColumnId(columns, c)).FirstOrDefault(c => c != null));
+                if (values.Values.Contains(null))
+                {
+                    seen?.Add(string.Join(", ", columns.Select(c => Json.Str(c, "name").Trim())));
+                    continue;
+                }
                 candidates.Add(new CodaTable { Id = id, PageId = pageId, NameColumn = name, Columns = values });
             }
             if (candidates.Count == 0) return null;
             if (candidates.Count > 1)
-                throw new CodaException("This game's Sdks page has " + candidates.Count + " tables with " + nameColumn + " and " + string.Join(" and ", valueColumns)
+                throw new CodaException("This game's Sdks page has " + candidates.Count + " tables with " + nameColumn + " and " + string.Join(" and ", valueColumns.Keys)
                     + " columns, so it is not clear which one to update. Keep only one.");
             await LoadRows(candidates[0]);
             writable.RemoveAll(t => t.Id == candidates[0].Id);

@@ -1,5 +1,8 @@
 # Changelog
 
+## [1.2.0] - 2027-01-01
+- Last Updated is now a large heading at the top of the Sdks page instead of a table row. An old row still gets the new date until you delete it on Coda.
+
 ## [1.1.1] - 2027-01-01
 - Works with SDK tables whose version column is called Updated Version, Current Version or Latest Version.
 - When the column is not clear, the message lists the table's columns and says what to rename.

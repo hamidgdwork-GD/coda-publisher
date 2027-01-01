@@ -5,6 +5,7 @@ using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 
 namespace CodaPublisher
@@ -27,10 +28,11 @@ namespace CodaPublisher
         public string Name;
         public Func<string, bool> Matches;
         public Dictionary<string, string> Values;
+        public bool OnlyIfOnCoda;
 
         public static List<Item> From(IEnumerable<DetectedSdk> sdks) =>
             sdks.Where(sdk => sdk.Version != null) // unknown version: leave Coda as it is
-                .Select(sdk => new Item { Name = sdk.Name, Matches = sdk.Matches, Values = new Dictionary<string, string> { { "Version", sdk.Version } } }).ToList();
+                .Select(sdk => new Item { Name = sdk.Name, Matches = sdk.Matches, OnlyIfOnCoda = sdk.OnlyIfOnCoda, Values = new Dictionary<string, string> { { "Version", sdk.Version } } }).ToList();
 
         public static List<Item> From(IEnumerable<Adapter> adapters) =>
             adapters.Select(a => new Item
@@ -65,7 +67,8 @@ namespace CodaPublisher
 
     /// <summary>
     /// Everything the tool does on Coda. It can only write to a page called "Sdks" inside LiveOps: set version cells or
-    /// add rows in the SDK and adapters tables, or add the adapters table at the end of the page.
+    /// add rows in the SDK and adapters tables, add the adapters table at the end of the page, or write its own
+    /// "Last Updated" heading at the top.
     /// CheckWrite stops every other write before it is sent, so keep it strict.
     /// </summary>
     internal class CodaClient
@@ -84,6 +87,7 @@ namespace CodaPublisher
         private readonly string baseUrl;
         private readonly string docUrl;
         private readonly List<CodaTable> writable = new List<CodaTable>(); // the only tables CheckWrite allows; filled after their checks
+        private readonly HashSet<string> dateLines = new HashSet<string>(); // the only lines CheckWrite allows replacing; set by FindDateLine
         private string checkedPageId; // the only page CheckWrite allows adding to; set by CheckPage
 
         /// <summary>First wait when Coda says "too many requests"; doubles on every retry.</summary>
@@ -100,7 +104,7 @@ namespace CodaPublisher
         /// <summary>The doc ID in a link such as https://docs.superhuman.com/d/My-Doc_dAbCdEfGhIj/Some-Page_su123, or null.</summary>
         public static string DocIdFromLink(string link)
         {
-            var match = System.Text.RegularExpressions.Regex.Match(link.Trim(),
+            var match = Regex.Match(link.Trim(),
                 @"^https://(?:docs\.superhuman\.com|coda\.io)/d/(?:[^/?#]*_)?d([A-Za-z0-9_-]{10})(?:[/?#]|$)");
             return match.Success ? match.Groups[1].Value : null;
         }
@@ -179,6 +183,7 @@ namespace CodaPublisher
         private async Task CheckPage(string pageId)
         {
             checkedPageId = null;
+            dateLines.Clear();
             object page = await Send(HttpMethod.Get, PageUrl(pageId));
             bool named = IsNamed(page, "Sdks");
             object parent = Json.Get(page, "parent");
@@ -214,7 +219,7 @@ namespace CodaPublisher
             foreach (Item item in items)
             {
                 List<CodaRow> rows = table.Rows.Where(r => item.Matches(r.Name)).ToList();
-                if (rows.Count == 0) changes.Add(new Change { Name = item.Name, To = item.Values });
+                if (rows.Count == 0 && !item.OnlyIfOnCoda) changes.Add(new Change { Name = item.Name, To = item.Values });
                 foreach (CodaRow row in rows)
                 {
                     Dictionary<string, string> different = item.Values.Where(v => row.Values[v.Key] != v.Value).ToDictionary(v => v.Key, v => v.Value);
@@ -261,6 +266,48 @@ namespace CodaPublisher
                 await Task.Delay(PollDelayMs);
             }
             throw new CodaException("Coda accepted the update, but the page does not show every new version yet. Click Refresh in a minute to check.");
+        }
+
+        private static readonly Regex DateLine = new Regex(@"^Last Updated: \d{1,2} [A-Z][a-z]{2} \d{4}$");
+        private static readonly Regex DateHtml = new Regex(@"^<h2>Last Updated: \d{1,2} [A-Z][a-z]{2} \d{4}</h2>$");
+
+        /// <summary>The date in the tool's "Last Updated" heading, or null when the page does not have it.</summary>
+        public async Task<string> GetDate(string pageId)
+        {
+            await CheckPage(pageId);
+            return (await FindDateLine(pageId))?.Replace("Last Updated: ", "");
+        }
+
+        /// <summary>Text of the heading. Only a heading exactly like the one the tool writes counts, so text typed by people is never replaced.</summary>
+        private async Task<string> FindDateLine(string pageId)
+        {
+            dateLines.Clear();
+            foreach (object line in await GetAll(PageUrl(pageId) + "/content?limit=500"))
+            {
+                object content = Json.Get(line, "itemContent");
+                string text = Json.Str(content, "content").Trim(), id = Json.Str(line, "id");
+                if (id == "" || !Json.Str(content, "style").StartsWith("h") || !DateLine.IsMatch(text)) continue;
+                dateLines.Add(id);
+                return text;
+            }
+            return null;
+        }
+
+        /// <summary>Shows the date as a large heading at the top of the page: adds it once, later replaces only that line.</summary>
+        public async Task SetDate(string pageId, string date)
+        {
+            if (await GetDate(pageId) == date) return;
+            var update = new Dictionary<string, object> { { "insertionMode", dateLines.Count == 0 ? "prepend" : "replace" } };
+            if (dateLines.Count > 0) update.Add("elementId", dateLines.First());
+            update.Add("canvasContent", new Dictionary<string, object> { { "format", "html" }, { "content", "<h2>Last Updated: " + date + "</h2>" } });
+            await WaitForMutation(Json.Str(await Send(HttpMethod.Put, PageUrl(pageId), Map("contentUpdate", update)), "requestId"));
+
+            for (int attempt = 0; attempt < 6; attempt++)
+            {
+                if (await GetDate(pageId) == date) return;
+                await Task.Delay(PollDelayMs);
+            }
+            throw new CodaException("The versions are published, but Coda does not show the new date yet. Click Refresh in a minute to check.");
         }
 
         /// <summary>Adds the adapters table at the end of the page. Used once per game; later publishes update its cells.</summary>
@@ -328,7 +375,8 @@ namespace CodaPublisher
 
         /// <summary>
         /// The lock. Allows only: set version cells in a row of a checked table, add rows to a checked table,
-        /// or add content at the end of the checked page (append cannot change what is already there).
+        /// add content at the end of the checked page (append cannot change what is already there),
+        /// or write the "Last Updated" heading: at the top, or over the tool's own earlier heading.
         /// </summary>
         private void CheckWrite(HttpMethod method, string path, object body)
         {
@@ -342,7 +390,7 @@ namespace CodaPublisher
                 else if (method == HttpMethod.Post)
                     allowed |= path == rows && Json.List(body, "rows").All(row => HasOnlyColumns(row, values.Append(table.NameColumn).ToArray()));
             }
-            if (method == HttpMethod.Put && checkedPageId != null && path == PageUrl(checkedPageId)) allowed = IsAppendOnly(body);
+            if (method == HttpMethod.Put && checkedPageId != null && path == PageUrl(checkedPageId)) allowed = IsAppendOnly(body) || IsDateHeading(body);
             if (!allowed) throw new CodaException("Stopped: the tool tried to change something other than its tables on the Sdks page. That change was not sent.");
         }
 
@@ -351,6 +399,19 @@ namespace CodaPublisher
             var update = Json.Get(body, "contentUpdate") as Dictionary<string, object>;
             return ((Dictionary<string, object>)body).Count == 1 && update != null && update.Count == 2
                 && Json.Str(update, "insertionMode") == "append" && Json.Get(update, "canvasContent") != null;
+        }
+
+        private bool IsDateHeading(object body)
+        {
+            var update = Json.Get(body, "contentUpdate") as Dictionary<string, object>;
+            if (((Dictionary<string, object>)body).Count != 1 || update == null || !DateHtml.IsMatch(Json.Str(Json.Get(update, "canvasContent"), "content"))) return false;
+            switch (Json.Str(update, "insertionMode"))
+            {
+                case "prepend": return update.Count == 2;
+                // Without a line id Coda would replace the whole page.
+                case "replace": return update.Count == 3 && dateLines.Contains(Json.Str(update, "elementId"));
+                default: return false;
+            }
         }
 
         private static bool HasOnlyColumns(object row, params string[] columns)

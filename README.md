@@ -25,7 +25,7 @@ The token and the doc are saved on the computer (Unity EditorPrefs), not in the 
 The chosen game is saved in `ProjectSettings/CodaPublisher.json`; commit that file.
 
 The tool can only write to a page called "Sdks" inside LiveOps: it sets version cells and adds missing rows in the
-SDK and adapters tables, and adds the adapters table once at the end of the page. It cannot delete or edit anything
+SDK and adapters tables, adds the adapters table once at the end of the page, and keeps one "Last Updated" heading at the top. It cannot delete or edit anything
 else (see `CheckWrite` in `Editor/CodaClient.cs`).
 
 To support another SDK, add a `Rule` in `Editor/SdkDetector.cs`.

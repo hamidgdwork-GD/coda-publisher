@@ -13,6 +13,7 @@ namespace CodaPublisher
         public string Version;   // null when not found, or when copies disagree
         public string Note;      // where it was found, or why it was not
         public string[] Aliases;
+        public bool OnlyIfOnCoda; // update the row when Coda has it, never add it
 
         public bool Matches(string rowName)
         {
@@ -96,10 +97,13 @@ namespace CodaPublisher
         {
             new DetectedSdk { Name = "Project Version", Aliases = new[] { "App Version", "Game Version" }, Version = version, Note = "Player Settings" },
             new DetectedSdk { Name = "Bundle Code", Aliases = new[] { "Bundle Version Code", "Version Code", "Build Number" }, Version = bundleCode, Note = bundleCodeNote },
-            // The month is a word, so nobody mixes up day and month.
-            new DetectedSdk { Name = "Last Updated", Aliases = new[] { "Last Update", "Update Date", "Updated" },
-                Version = date.ToString("d MMM yyyy", System.Globalization.CultureInfo.InvariantCulture), Note = "Date of the last publish" },
+            // The date is now a heading at the top of the page. Version 1.1 added it as a row; keep that row correct until someone deletes it.
+            new DetectedSdk { OnlyIfOnCoda = true, Name = "Last Updated", Aliases = new[] { "Last Update", "Update Date", "Updated" },
+                Version = DateText(date), Note = "Date of the last publish" },
         };
+
+        /// <summary>For example "1 Jan 2027". The month is a word, so nobody mixes up day and month.</summary>
+        public static string DateText(DateTime date) => date.ToString("d MMM yyyy", System.Globalization.CultureInfo.InvariantCulture);
 
         private static DetectedSdk ToResult(Rule rule, Dictionary<string, string> versions, IDictionary<string, string> packages)
         {

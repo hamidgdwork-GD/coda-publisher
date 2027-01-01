@@ -37,6 +37,7 @@ namespace CodaPublisher
         private CodaTable table;
         private List<Adapter> adapters = new List<Adapter>();
         private CodaTable adapterTable;
+        private string dateOnCoda; // null when the page has no Last Updated heading
         private string adapterProblem;
         private bool showAdapters = true;
         private string busy;
@@ -142,13 +143,16 @@ namespace CodaPublisher
 
         private void DrawTable()
         {
+            if (table != null) EditorGUILayout.LabelField("Last updated on Coda", dateOnCoda ?? "never");
             DrawRow(EditorStyles.boldLabel, "", "SDK", "This project", "On Coda");
             foreach (DetectedSdk sdk in sdks)
             {
+                if (table == null && sdk.OnlyIfOnCoda) continue;
                 string onCoda = "", state = "";
                 if (table != null)
                 {
                     List<CodaRow> rows = table.Rows.Where(r => sdk.Matches(r.Name)).ToList();
+                    if (rows.Count == 0 && sdk.OnlyIfOnCoda) continue;
                     onCoda = rows.Count == 0 ? "no row" : string.Join(", ", rows.Select(r => OrEmpty(r.Values["Version"])));
                     state = sdk.Version == null ? "left as is" : State(table, Item.From(new[] { sdk }));
                 }
@@ -212,6 +216,7 @@ namespace CodaPublisher
         {
             table = await client.GetSdkTable(link.pageId);
             adapterTable = await client.GetAdapterTable(link.pageId);
+            dateOnCoda = await client.GetDate(link.pageId);
         }
 
         private async Task LoadGames()
@@ -239,14 +244,17 @@ namespace CodaPublisher
             List<Change> sdkChanges = CodaClient.Compare(table, sdkItems);
             bool createAdapters = adapterTable == null && adapters.Count > 0;
             List<Change> adapterChanges = adapterTable == null ? new List<Change>() : CodaClient.Compare(adapterTable, adapterItems);
-            if (sdkChanges.Count + adapterChanges.Count == 0 && !createAdapters)
+            string today = SdkDetector.DateText(DateTime.Now);
+            bool newDate = dateOnCoda != today;
+            if (sdkChanges.Count + adapterChanges.Count == 0 && !createAdapters && !newDate)
             {
                 Show("Coda is already up to date.", MessageType.Info);
                 return;
             }
 
             string list = Describe("SDKs", sdkChanges) + Describe("Adapters", adapterChanges)
-                + (createAdapters ? "\n" + CodaClient.AdaptersTitle + ": new table at the end of the page, " + adapters.Count + " networks\n" : "");
+                + (createAdapters ? "\n" + CodaClient.AdaptersTitle + ": new table at the end of the page, " + adapters.Count + " networks\n" : "")
+                + (newDate ? "\nHeading at the top of the page\nLast Updated: " + today + "\n" : "");
             if (!EditorUtility.DisplayDialog("Publish to Coda", PlayerSettings.productName + "\nto  " + link.gamePath.Replace("/", " > ") + "\n" + list, "Publish", "Cancel")) return;
 
             await client.Publish(table, sdkChanges, sdkItems);
@@ -256,6 +264,8 @@ namespace CodaPublisher
                 adapterChanges = CodaClient.Compare(adapterTable, adapterItems); // normally none, the new table is already filled
             }
             if (adapterTable != null) await client.Publish(adapterTable, adapterChanges, adapterItems);
+            await client.SetDate(link.pageId, today); // last, so the date is only new when everything else is published
+            dateOnCoda = today;
             Show("Published. Coda now shows this project's versions.", MessageType.Info);
         }
 

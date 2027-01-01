@@ -91,6 +91,16 @@ namespace CodaPublisher
             return Rules.Select(rule => ToResult(rule, found[rule], packages)).ToList();
         }
 
+        /// <summary>The rows about the build itself. They go in the same Coda table as the SDKs.</summary>
+        public static List<DetectedSdk> BuildRows(string version, string bundleCode, string bundleCodeNote, DateTime date) => new List<DetectedSdk>
+        {
+            new DetectedSdk { Name = "Project Version", Aliases = new[] { "App Version", "Game Version" }, Version = version, Note = "Player Settings" },
+            new DetectedSdk { Name = "Bundle Code", Aliases = new[] { "Bundle Version Code", "Version Code", "Build Number" }, Version = bundleCode, Note = bundleCodeNote },
+            // The month is a word, so nobody mixes up day and month.
+            new DetectedSdk { Name = "Last Updated", Aliases = new[] { "Last Update", "Update Date", "Updated" },
+                Version = date.ToString("d MMM yyyy", System.Globalization.CultureInfo.InvariantCulture), Note = "Date of the last publish" },
+        };
+
         private static DetectedSdk ToResult(Rule rule, Dictionary<string, string> versions, IDictionary<string, string> packages)
         {
             var sdk = new DetectedSdk { Name = rule.Name, Aliases = rule.Aliases };

@@ -272,7 +272,11 @@ namespace CodaPublisher
         {
             string root = Path.GetDirectoryName(Application.dataPath);
             var packages = UnityEditor.PackageManager.PackageInfo.GetAllRegisteredPackages().ToDictionary(p => p.name, p => p.version);
+            bool ios = IsIos();
             sdks = SdkDetector.Detect(root, packages);
+            sdks.AddRange(SdkDetector.BuildRows(PlayerSettings.bundleVersion,
+                ios ? PlayerSettings.iOS.buildNumber : PlayerSettings.Android.bundleVersionCode.ToString(),
+                ios ? "iOS build number" : "Android bundle version code", DateTime.Now));
 
             adapters = new List<Adapter>();
             adapterProblem = null;
@@ -281,6 +285,11 @@ namespace CodaPublisher
             try { adapters = await AdapterDetector.Load(root, packages, max); }
             catch (CodaException e) { adapterProblem = e.Message; } // the SDK table can still be published
         }
+
+        /// <summary>The game's place on Coda decides; the build target only when Coda does not say.</summary>
+        private bool IsIos() =>
+            Linked && link.gamePath.Split('/').Any(p => string.Equals(p.Trim(), "iOS", StringComparison.OrdinalIgnoreCase))
+            || EditorUserBuildSettings.activeBuildTarget == BuildTarget.iOS;
 
         private static CodaClient Client() => new CodaClient(Token, DocId);
 

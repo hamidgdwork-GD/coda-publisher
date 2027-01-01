@@ -1,6 +1,7 @@
 # Coda Publisher
 
 Updates the game's **Sdks** page on Coda with the SDK versions found in this project,
+the project version, bundle code and update date,
 and its **AppLovin Adapters** table (Android and iOS versions, current and latest) like MAX's Integration Manager.
 
 1. In Unity, open **Window > Package Manager > + > Add package from git URL** and paste this repository's link ending in `.git`.
